@@ -58,8 +58,8 @@ impl<'v> StarlarkValue<'v> for AbstractType {
     /// # "#);
     /// ```
     #[starlark(constructor, speculative_exec_safe)]
-    fn r#type(#[starlark(require = pos)] a: Value) -> anyhow::Result<StringValue<'v>> {
-        Ok(a.get_type_value().at())
+    fn r#type(#[starlark(require = pos)] a: Value<'v>) -> anyhow::Result<StringValue<'v>> {
+        Ok(a.get_type_value())
     }
 
     fn starlark_type_repr() -> Ty {

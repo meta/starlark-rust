@@ -53,6 +53,7 @@ use crate::values::StarlarkValue;
 use crate::values::StringValue;
 use crate::values::Tracer;
 use crate::values::Value;
+use crate::values::ValueTyped;
 use crate::values::int::pointer_i32::PointerI32;
 use crate::values::layout::avalue::AValue;
 use crate::values::layout::const_type_id::ConstTypeId;
@@ -60,6 +61,7 @@ use crate::values::layout::heap::repr::AValueHeader;
 use crate::values::layout::heap::repr::AValueRepr;
 use crate::values::layout::value_alloc_size::ValueAllocSize;
 use crate::values::starlark_type_id::StarlarkTypeId;
+use crate::values::traits::StarlarkType;
 use crate::values::traits::StarlarkValueVTable;
 use crate::values::traits::StarlarkValueVTableGet;
 use crate::values::types::type_instance_id::TypeInstanceId;
@@ -129,6 +131,7 @@ pub struct AValueVTable {
     pub(crate) static_type_of_value: ConstTypeId,
     pub(crate) starlark_type_id: StarlarkTypeId,
     pub(crate) type_name: &'static str,
+    pub(crate) type_name_dyn: Option<for<'v> unsafe fn(Value<'v>) -> StringValue<'v>>,
     /// Cache `type_name` here to avoid computing hash.
     pub(crate) type_as_allocative_key: allocative::Key,
 
@@ -212,6 +215,25 @@ impl<'v, T: StarlarkValue<'v>> GetTyping<'v, T> {
     const TYPING: Option<TyStarlarkValue> = Some(TyStarlarkValue::new::<T::Type>());
 }
 
+struct GetTypeNameDyn<'v, T: StarlarkValue<'v>>(PhantomData<&'v T>);
+
+impl<'v, T: StarlarkValue<'v>> GetTypeNameDyn<'v, T> {
+    const TYPE_NAME_DYN: Option<for<'v2> unsafe fn(Value<'v2>) -> StringValue<'v2>> =
+        if T::Type::HAS_get_type_value_dyn {
+            // SAFETY: `v` was dispatched through this vtable, so its payload is an instance
+            // of `T`. Like `heap_copy` and `heap_freeze`, the vtable is instantiated
+            // at one brand and called at `v`'s brand `'v2`, so transmuting `s` to the caller's
+            // brand `'v2` is sound because `s` was produced by `v` on heap `'v2`.
+            Some(|v| unsafe {
+                let s = T::Type::get_type_value_dyn(T::get_typed(
+                    ValueTyped::new_unchecked(transmute!(Value, Value, v)),
+                ));
+                transmute!(StringValue, StringValue, s)
+            })
+        } else {
+            None
+        };
+}
 /// Marker type for uninitialized deserialized values.
 /// All methods panic with a descriptive message.
 #[derive(Allocative)]
@@ -254,6 +276,7 @@ impl AValueVTable {
             starlark_serialize: |_, _| panic!("{}", PANIC_MSG),
             starlark_deserialize: |_, _| panic!("{}", PANIC_MSG),
             type_name: "UninitializedValue",
+            type_name_dyn: None,
             type_as_allocative_key: UNINIT_ALLOCATIVE_KEY,
             deser_type_id: UNINIT_DESER_TYPE_ID,
             display: |_| panic!("{}", PANIC_MSG),
@@ -307,6 +330,7 @@ impl AValueVTable {
             static_type_of_value: GetTypeId::<T::StarlarkValue>::TYPE_ID,
             starlark_type_id: GetTypeId::<T::StarlarkValue>::STARLARK_TYPE_ID,
             type_name: T::StarlarkValue::TYPE,
+            type_name_dyn: GetTypeNameDyn::<T::StarlarkValue>::TYPE_NAME_DYN,
             type_as_allocative_key: GetAllocativeKey::<T::StarlarkValue>::ALLOCATIVE_KEY,
             deser_type_id: GetDeserTypeId::<T::StarlarkValue>::DESER_TYPE_ID,
             display: |this| unsafe {
