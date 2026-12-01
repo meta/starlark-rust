@@ -53,6 +53,14 @@ use crate::values::types::num::value::NumRef;
 
 const WRITE_PRECISION: usize = 6;
 
+/// `write_compact` uses scientific notation for a float whose decimal exponent is at least
+/// `WRITE_PRECISION`, that is, for one at least this large. `10^6` is exactly a float.
+const COMPACT_SCIENTIFIC_FROM: f64 = 1e6;
+/// `write_compact` also uses scientific notation for a float whose decimal exponent is at most
+/// `-WRITE_PRECISION`, that is, for one below `10^-5`. The float nearest to `10^-5` is above it,
+/// so the floats below this constant are exactly the floats below `10^-5`.
+const COMPACT_SCIENTIFIC_BELOW: f64 = 1e-5;
+
 fn write_non_finite<W: fmt::Write>(output: &mut W, f: f64) -> fmt::Result {
     debug_assert!(f.is_nan() || f.is_infinite());
     if f.is_nan() {
@@ -83,62 +91,24 @@ pub(crate) fn write_scientific<W: fmt::Write>(
     if !f.is_finite() {
         write_non_finite(output, f)
     } else {
-        let abs = f.abs();
-        let mut exponent = if f == 0.0 {
-            0
+        // Rust's own formatting rounds the exact value of the float correctly (ties to even) and
+        // does not call the platform's `log10` or `pow`, so the digits are the same everywhere.
+        // It writes `d.dddddde<exponent>`, e.g. `1.234568e6`; the exponent needs the `+06` form.
+        let rust = format!("{:.WRITE_PRECISION$e}", f.abs());
+        let (mantissa, exponent) = rust.split_once('e').expect("`{:e}` always has an exponent");
+        let exponent: i32 = exponent.parse().expect("`{:e}` writes a decimal exponent");
+        let mantissa = if strip_trailing_zeros {
+            mantissa.trim_end_matches('0').trim_end_matches('.')
         } else {
-            abs.log10().floor() as i32
+            mantissa
         };
-        let normal = if f == 0.0 {
-            0.0
-        } else if exponent >= 0 {
-            abs / 10f64.powi(exponent)
-        } else {
-            let mut normal = abs;
-            let mut remaining = -exponent;
-            while remaining != 0 {
-                let step = remaining.min(308);
-                normal *= 10f64.powi(step);
-                remaining -= step;
-            }
-            normal
-        };
-        let scale = 10u64.pow(WRITE_PRECISION as u32);
-        let mut scaled = (normal * scale as f64).round() as u64;
-        if scaled >= 10 * scale {
-            scaled /= 10;
-            exponent += 1;
-        }
 
         // start with "-" for a negative number
         if f.is_sign_negative() {
             output.write_char('-')?
         }
 
-        output.write_fmt(format_args!("{}", scaled / scale))?;
-
-        // calculate the fractional tail for given precision
-        let mut tail = scaled % scale;
-        let mut rev_tail = [0u8; WRITE_PRECISION];
-        let mut rev_tail_len = 0;
-        let mut removing_trailing_zeros = strip_trailing_zeros;
-        for _ in 0..WRITE_PRECISION {
-            let tail_digit = tail % 10;
-            if tail_digit != 0 || !removing_trailing_zeros {
-                removing_trailing_zeros = false;
-                rev_tail[rev_tail_len] = tail_digit as u8;
-                rev_tail_len += 1;
-            }
-            tail /= 10;
-        }
-
-        // write fractional part
-        if rev_tail_len != 0 {
-            output.write_char('.')?;
-        }
-        for digit in rev_tail[0..rev_tail_len].iter().rev() {
-            output.write_char((b'0' + digit) as char)?;
-        }
+        output.write_str(mantissa)?;
 
         // add exponent part
         output.write_char(exponent_char)?;
@@ -173,16 +143,10 @@ pub(crate) fn write_compact<W: fmt::Write>(
         write_non_finite(output, f)
     } else {
         let abs = f.abs();
-        let exponent = if f == 0.0 {
-            0
-        } else {
-            abs.log10().floor() as i32
-        };
-        let scientific_upper = 10f64.powi(WRITE_PRECISION as i32);
-
-        if exponent.abs() >= WRITE_PRECISION as i32 || abs >= scientific_upper {
+        // Both comparisons are exact, so the choice of notation does not depend on the platform.
+        if abs >= COMPACT_SCIENTIFIC_FROM || (abs < COMPACT_SCIENTIFIC_BELOW && abs != 0.0) {
             write_compact_scientific(output, f, exponent_char)
-        } else if f.fract() == 0.0 {
+        } else if f as i64 as f64 == f {
             // make sure there's a fractional part even if the number doesn't have it
             output.write_fmt(format_args!("{f:.1}"))
         } else {
@@ -233,7 +197,11 @@ impl StarlarkFloat {
             Err(ValueError::DivisionByZero.into())
         } else {
             let r = a % b;
-            if r == 0.0 {
+            if r.is_nan() {
+                // The sign of this NaN is the platform `fmod`'s choice (`inf % 1.0` has the sign
+                // bit set on Linux and clear on Windows). Return the same NaN everywhere.
+                Ok(f64::NAN)
+            } else if r == 0.0 {
                 Ok(0.0)
             } else {
                 Ok(if b.signum() != r.signum() { r + b } else { r })
@@ -519,6 +487,157 @@ mod tests {
         assert::eq("'%G' % 12345678.0", "'1.2345678E+07'");
         assert::is_true("float(str(12345678.0)) == 12345678.0");
         assert::is_true("float(repr(1.2345678901234567e-30)) == 1.2345678901234567e-30");
+    }
+
+    /// The float `ulps` representable steps above `f` (below, if negative).
+    fn step(f: f64, ulps: i64) -> f64 {
+        f64::from_bits((f.to_bits() as i64 + ulps) as u64)
+    }
+
+    #[test]
+    fn test_write_scientific_digits() {
+        // Just below a power of ten: the mantissa rounds up and the exponent follows.
+        assert_eq!(scientific(1e23), "1.000000e+23");
+        assert_eq!(scientific(9.999999999999998), "1.000000e+01");
+        assert_eq!(scientific(0.9999999999999999), "1.000000e+00");
+        assert_eq!(scientific(999.9999999999999), "1.000000e+03");
+        assert_eq!(scientific(999999.999999999), "1.000000e+06");
+        assert_eq!(scientific(-9.999999999999998), "-1.000000e+01");
+        assert_eq!(scientific(0.3), "3.000000e-01");
+        // Powers of ten whose `pow` differs between C libraries.
+        assert_eq!(scientific(1e126), "1.000000e+126");
+        assert_eq!(scientific(1e210), "1.000000e+210");
+        // Every power of ten and the floats next to it.
+        for exponent in -307..=308 {
+            let power: f64 = format!("1e{exponent}").parse().unwrap();
+            for ulps in -2..=2 {
+                assert_eq!(
+                    scientific(step(power, ulps)),
+                    format!("1.000000e{exponent:+03}"),
+                    "1e{exponent} {ulps:+} ulps"
+                );
+            }
+        }
+        // Subnormals, and the smallest and largest finite floats.
+        assert_eq!(scientific(step(f64::MIN_POSITIVE, -1)), "2.225074e-308");
+        assert_eq!(scientific(f64::MIN_POSITIVE), "2.225074e-308");
+        assert_eq!(scientific(f64::MAX), "1.797693e+308");
+        assert_eq!(scientific(f64::MIN), "-1.797693e+308");
+        // The digits are those of the exact value of the float (724399.85 is the float just below
+        // that decimal), not of a product that has already been rounded once.
+        assert_eq!(scientific(724399.85), "7.243998e+05");
+        assert_eq!(scientific(0.059357185), "5.935718e-02");
+        // A float exactly half way between two results goes to the even one, as in C and Go.
+        assert_eq!(scientific(12345665.0), "1.234566e+07");
+        assert_eq!(scientific(12345675.0), "1.234568e+07");
+        assert_eq!(scientific(10000005.0), "1.000000e+07");
+        assert_eq!(scientific(10045015.0), "1.004502e+07");
+        assert_eq!(scientific(9999999.5), "1.000000e+07");
+        assert_eq!(scientific(0.5), "5.000000e-01");
+
+        let mut upper = String::new();
+        write_scientific(&mut upper, 1e23, 'E', false).unwrap();
+        assert_eq!(upper, "1.000000E+23");
+        let mut stripped = String::new();
+        write_scientific(&mut stripped, 1.25e10, 'e', true).unwrap();
+        assert_eq!(stripped, "1.25e+10");
+
+        assert::eq("'%e' % 1e23", "'1.000000e+23'");
+        assert::eq("'%E' % 999.9999999999999", "'1.000000E+03'");
+    }
+
+    /// Scientific notation starts at `10^6` and below `10^-5`, exactly.
+    #[test]
+    fn test_write_compact_notation_boundaries() {
+        assert_eq!(compact(-0f64), "-0.0");
+        assert_eq!(compact(999999.999999999), "999999.999999999");
+        assert_eq!(compact(step(1e6, -1)), "999999.9999999999");
+        assert_eq!(compact(step(1e6, 1)), "1.0000000000000001e+06");
+        assert_eq!(compact(-step(1e6, -1)), "-999999.9999999999");
+        assert_eq!(compact(-1e6), "-1e+06");
+
+        assert_eq!(compact(1.5e-5), "0.000015");
+        assert_eq!(compact(step(1e-5, 1)), "0.000010000000000000003");
+        assert_eq!(compact(step(1e-5, -1)), "9.999999999999999e-06");
+        assert_eq!(compact(1e-6), "1e-06");
+        assert_eq!(compact(-1e-5), "-0.00001");
+        assert_eq!(compact(-step(1e-5, -1)), "-9.999999999999999e-06");
+
+        // Floats whose `log10` rounds to a whole number, or differs between C libraries.
+        assert_eq!(compact(1e23), "1e+23");
+        assert_eq!(compact(9999999.999999998), "9.999999999999998e+06");
+        assert_eq!(compact(1e126), "1e+126");
+        assert_eq!(compact(1e210), "1e+210");
+        assert_eq!(compact(f64::MIN_POSITIVE), "2.2250738585072014e-308");
+
+        // The constants are the powers of ten that `WRITE_PRECISION` asks for.
+        assert_eq!(
+            format!("{COMPACT_SCIENTIFIC_FROM:e}"),
+            format!("1e{WRITE_PRECISION}")
+        );
+        assert_eq!(COMPACT_SCIENTIFIC_BELOW, 1e-5);
+        // The float nearest to 10^-5 is above it, and the float before that one is below it.
+        assert!(format!("{COMPACT_SCIENTIFIC_BELOW:.30}").as_str() > "0.00001");
+        assert!(format!("{:.30}", step(COMPACT_SCIENTIFIC_BELOW, -1)).as_str() < "0.00001");
+
+        assert::eq("str(999999.999999999)", "'999999.999999999'");
+        assert::eq("repr([1e23])", "'[1e+23]'");
+    }
+
+    /// `write_compact` round trips for every float.
+    #[test]
+    fn test_write_compact_round_trips_at_boundaries() {
+        let mut floats = vec![
+            0.0,
+            0.1 + 0.2,
+            f64::MAX,
+            f64::MIN_POSITIVE,
+            f64::from_bits(1),
+        ];
+        for exponent in -307..=308 {
+            let power: f64 = format!("1e{exponent}").parse().unwrap();
+            floats.extend((-3..=3).map(|ulps| step(power, ulps)));
+        }
+        for f in floats {
+            for f in [f, -f] {
+                let text = compact(f);
+                assert_eq!(
+                    text.parse::<f64>().unwrap().to_bits(),
+                    f.to_bits(),
+                    "{text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_percent_nan() {
+        let nan = f64::NAN.to_bits();
+        for (a, b) in [
+            (f64::INFINITY, 1.0),
+            (f64::NEG_INFINITY, 1.0),
+            (f64::INFINITY, -2.5),
+            (f64::INFINITY, f64::INFINITY),
+            (f64::NAN, 1.0),
+            (-f64::NAN, 1.0),
+            (1.0, f64::NAN),
+            (1.0, -f64::NAN),
+        ] {
+            let r = StarlarkFloat::percent_impl(a, b).unwrap();
+            assert_eq!(r.to_bits(), nan, "{a} % {b}");
+        }
+        assert_eq!(StarlarkFloat::percent_impl(5.0, 3.0).unwrap(), 2.0);
+        assert_eq!(StarlarkFloat::percent_impl(-5.0, 3.0).unwrap(), 1.0);
+        assert_eq!(StarlarkFloat::percent_impl(5.0, -3.0).unwrap(), -1.0);
+        assert_eq!(
+            StarlarkFloat::percent_impl(5.0, f64::INFINITY).unwrap(),
+            5.0
+        );
+        assert_eq!(
+            StarlarkFloat::percent_impl(-5.0, f64::INFINITY).unwrap(),
+            f64::INFINITY
+        );
+        assert_eq!(StarlarkFloat::percent_impl(-0.0, 3.0).unwrap().to_bits(), 0);
     }
 
     #[test]
