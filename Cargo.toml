@@ -69,7 +69,7 @@ thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["full", "test-util", "tracing"] }
 tower-lsp-server = "0.22.1"
 triomphe = { version = "0.1.17", features = ["arc-swap"] }
-walkdir = "2.3"
+walkdir = "3.1.0"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
