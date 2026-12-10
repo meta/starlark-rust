@@ -49,7 +49,7 @@ pagable = { version = "0.4.2", git = "https://github.com/facebook/buck2.git", br
 proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 quote = "1.0.47"
 rand = "0.10.3"
-regex = "1.13.1"
+regex = "1.13.2"
 rustyline = { version = "19.0.0", features = ["derive"] }
 serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = { version = "1.0.157", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
