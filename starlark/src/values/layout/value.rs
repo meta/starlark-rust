@@ -938,6 +938,9 @@ impl<'v> Value<'v> {
 
     /// `repr(x)`.
     pub fn collect_repr(self, collector: &mut String) {
+        if let Some(int) = self.unpack_inline_int() {
+            return int.push_decimal(collector);
+        }
         if self.is_cycle_free_leaf() {
             return self.get_ref().collect_repr(collector);
         }
@@ -957,6 +960,9 @@ impl<'v> Value<'v> {
         if let Some(s) = self.unpack_starlark_str() {
             collector.push_str(s.as_str());
             return;
+        }
+        if let Some(int) = self.unpack_inline_int() {
+            return int.push_decimal(collector);
         }
         if self.is_cycle_free_leaf() {
             return self.get_ref().collect_str(collector);
