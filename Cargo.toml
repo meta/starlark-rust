@@ -39,7 +39,7 @@ logos = "0.16.2"
 lsp-server = "0.10.0"
 lsp-types = "0.97"
 maplit = "1.0"
-memchr = "2.8.3"
+memchr = "2.8.4"
 mini_map = { version = "0.1.0", git = "https://github.com/facebook/buck2.git", branch = "main", features = ["pagable_dep"] }
 mini_vec = { version = "0.1.0", git = "https://github.com/facebook/buck2.git", branch = "main" }
 num-bigint = { version = "0.5.1", features = ["rand_0_10", "serde"] }
