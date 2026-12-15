@@ -55,6 +55,7 @@ use crate::util::GenericsUtil;
 struct FnAttrs {
     /// Marked `#[starlark(method)]`, as a method of a table of members is.
     is_method: bool,
+    name: Option<syn::LitStr>,
     is_attribute: bool,
     starlark_call_rule: Option<Expr>,
     speculative_exec_safe: bool,
@@ -214,6 +215,10 @@ fn parse_starlark_fn_attr(tokens: &Attribute, attrs: &mut FnAttrs) -> syn::Resul
                      and `GlobalsBuilder::type_symbol` sets the global that is the type and \
                      is called as it",
                 ));
+            } else if ident == "name" {
+                parser.parse::<Token![=]>()?;
+                attrs.name = Some(parser.parse::<syn::LitStr>()?);
+                continue;
             } else if ident == "attribute" {
                 attrs.is_attribute = true;
                 continue;
@@ -232,6 +237,7 @@ fn parse_starlark_fn_attr(tokens: &Attribute, attrs: &mut FnAttrs) -> syn::Resul
                 ident.span(),
                 "Expecting \
                     `#[starlark(call_rule = ..)]`, \
+                    `#[starlark(name = \"name\")]`, \
                     `#[starlark(attribute)]`, \
                     `#[starlark(speculative_exec_safe)]` attribute",
             ));
@@ -320,6 +326,7 @@ fn parse_fun_of(func: ItemFn, table_type: Option<&Type>) -> syn::Result<StarStmt
 
     let FnAttrs {
         is_method,
+        name,
         is_attribute,
         speculative_exec_safe,
         docstring,
@@ -481,6 +488,7 @@ fn parse_fun_of(func: ItemFn, table_type: Option<&Type>) -> syn::Result<StarStmt
 
         let fun = StarFun {
             name: func.sig.ident,
+            name_override: name,
             attrs,
             this,
             args,
