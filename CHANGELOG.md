@@ -39,6 +39,8 @@ Thanks to @danielhenrymantilla for discussion and feedback on the design of thes
 - `Heap::alloc_simple` requires a value that is simple at every brand (`for<'a>`), which is what
   lets it be moved to the frozen heap as it is; every type defined with `#[starlark_value]` and no
   lifetime already qualifies.
+- Custom record types (`MyType = record(...)`) support dynamic typing -
+  `type(MyType(...))` now returns `MyType` instead of `record`
 
 ### New APIs
 
@@ -46,6 +48,8 @@ Thanks to @danielhenrymantilla for discussion and feedback on the design of thes
 - Add Rust record construction (`RecordType::new`, `Record::alloc`) and export `RecordTypeMatcher`.
 - Add `#[starlark(doc_hidden)]`, `Assert::always_gc` and runtime type-error classification.
 - Add `Freeze` for `Either` and Starlark trait implementations for `MiniVec`, `MiniBoxSlice` and `mini_map` types.
+- The trait `get_type_value_dyn` can be implemented for a type to override the
+  behaviour of `type(x)`
 
 ### Other breaking API changes
 

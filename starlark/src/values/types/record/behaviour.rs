@@ -27,7 +27,7 @@ const HOLDS: &str = r#"
 r = Rec(host = "a")
 
 # An instance.
-assert_eq(type(r), "record")
+assert_eq(type(r), "Rec")
 assert_eq(repr(r), 'record[Rec](host="a", port=80)')
 assert_eq(str(r), 'record[Rec](host="a", port=80)')
 assert_eq(json.encode(r), '{"host":"a","port":80}')
@@ -96,7 +96,7 @@ const FAILS: &[(&str, &str)] = &[
     ),
     (
         "Rec(host = 'a').nope",
-        "Object of type `record` has no attribute `nope`",
+        "Object of type `Rec` has no attribute `nope`",
     ),
     (
         "r = Rec(host = 'a')\nr.host = 'b'",
