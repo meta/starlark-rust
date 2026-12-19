@@ -304,6 +304,18 @@ pub trait StarlarkType<'v>:
         panic!("This function is implemented by #[starlark_value] proc macro")
     }
 
+    /// Return the type string as a `StringValue<'v>`.
+    /// This is used for:
+    /// * The `type()` function
+    /// * Error messages in type errors.
+    ///
+    /// Override this when creating your own custom type.
+    /// You probably also want to override typechecker_ty.
+    #[starlark_internal_vtable(skip)]
+    fn get_type_value_dyn(_this: Self::Get) -> StringValue<'v> {
+        Self::get_type_value_static().at()
+    }
+
     /// The type's methods and attributes, accessible via `this_type.x`, as a `static` table.
     /// These members have `dir`/`getattr`/`hasattr` properly implemented, so it is the
     /// preferred way to go if possible.

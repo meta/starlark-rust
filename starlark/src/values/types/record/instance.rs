@@ -34,6 +34,7 @@ use crate::private::Private;
 use crate::typing::Ty;
 use crate::values::Heap;
 use crate::values::StarlarkValue;
+use crate::values::StringValue;
 use crate::values::UnpackValue;
 use crate::values::Value;
 use crate::values::ValueTyped;
@@ -151,7 +152,7 @@ impl<'v> Record<'v> {
     }
 
     fn record_type_name(&self) -> Option<&'v str> {
-        Some(&self.get_record_type().ty_record_data()?.name)
+        Some(self.get_record_type().ty_record_data()?.name())
     }
 
     pub(crate) fn record_type_id(&self) -> TypeInstanceId {
@@ -201,6 +202,15 @@ impl<'v> StarlarkValue<'v> for Record<'v> {
         Self: Sized,
     {
         true
+    }
+
+    fn get_type_value_dyn(this: &Self) -> StringValue<'v> {
+        this.get_record_type()
+            .ty_record_data()
+            .expect("Record can only be created from an exported RecordType")
+            .name_value
+            .as_ref()
+            .value()
     }
 
     fn equals(this: &Self, other: &Self) -> crate::Result<bool> {
