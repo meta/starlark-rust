@@ -33,7 +33,7 @@ equivalent = "1.0.3"
 erased-serde = "0.4.12"
 globset = { version = "0.4.22", features = ["serde1"] }
 hashbrown = "0.17.2"
-inventory = "0.3.25"
+inventory = "0.3.27"
 itertools = "0.16.0"
 logos = "0.16.2"
 lsp-server = "0.10.0"
