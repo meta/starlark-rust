@@ -65,7 +65,7 @@ strsim = "0.11.1"
 strum = { version = "0.28.0", features = ["derive"] }
 syn = { version = "3.0.10", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
 textwrap = { version = "0.16.3", features = ["terminal_size"] }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 tokio = { version = "1.55.0", features = ["full", "test-util", "tracing"] }
 tower-lsp-server = "0.22.1"
 triomphe = { version = "0.1.17", features = ["arc-swap"] }
