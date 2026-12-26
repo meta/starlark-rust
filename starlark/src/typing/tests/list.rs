@@ -57,6 +57,23 @@ def test():
 }
 
 #[test]
+fn test_rewrap_in_loop() {
+    TypeCheck::new().ty("x").check(
+        "rewrap_in_loop",
+        r#"
+def test():
+    x = 1
+    for i in range(10):
+        if i % 2 == 0:
+            x = [x]
+        else:
+            x = {"k": x}
+    return x
+"#,
+    );
+}
+
+#[test]
 fn test_list_function() {
     TypeCheck::new().ty("x").check(
         "list_function",
