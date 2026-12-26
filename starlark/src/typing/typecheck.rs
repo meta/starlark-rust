@@ -81,6 +81,8 @@ pub(crate) fn solve_bindings(
         module_var_types,
     };
     const ITERATIONS: usize = 100;
+    // A type can double in size on each iteration, so the number of iterations does not bound it.
+    const MAX_TYPE_SIZE: usize = 10_000;
     for _iteration in 0..ITERATIONS {
         changed = false;
         ctx.errors.borrow_mut().clear();
@@ -88,9 +90,15 @@ pub(crate) fn solve_bindings(
             for expr in exprs {
                 let ty = ctx.expression_bind_type(expr)?;
                 let t = ctx.types.get_mut(name).unwrap();
-                let new = Ty::union2(t.clone(), ty);
+                let mut new = Ty::union2(t.clone(), ty);
                 if &new != t {
                     changed = true;
+                    if new.is_larger_than(MAX_TYPE_SIZE) {
+                        ctx.approximoations
+                            .borrow_mut()
+                            .push(Approximation::new("Type is too large", MAX_TYPE_SIZE));
+                        new = Ty::any();
+                    }
                     *t = new;
                 }
             }
