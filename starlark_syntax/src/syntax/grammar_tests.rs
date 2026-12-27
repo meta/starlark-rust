@@ -857,6 +857,50 @@ fn test_non_ascii() {
     parse_fails("error_non_ascii", &["(\"☃\", 1 +, 1)", "[\"☃\"] += 1"]);
 }
 
+/// Every form below nests one level per repetition, and each used to abort the process with a
+/// stack overflow: parsing recurses per level, and so do the walks that follow it.
+#[test]
+fn test_deeply_nested_program_is_an_error() {
+    let deep = 1_100;
+    let mut nested_if = String::new();
+    for i in 0..deep {
+        nested_if.push_str(&" ".repeat(i));
+        nested_if.push_str("if 1:\n");
+    }
+    nested_if.push_str(&" ".repeat(deep));
+    nested_if.push_str("pass\n");
+
+    for program in [
+        format!("x = {}1{}", "(".repeat(deep), ")".repeat(deep)),
+        format!("x = {}{}", "[".repeat(deep), "]".repeat(deep)),
+        format!("x = {}{}", "{1:".repeat(deep), "}".repeat(deep)),
+        format!("x = {}1{}", "f(".repeat(deep), ")".repeat(deep)),
+        format!("x = a{}", "[0]".repeat(deep)),
+        format!("x = a{}", ".a".repeat(deep)),
+        format!("x = {}1", "1+".repeat(deep)),
+        format!("x = {}1", "-".repeat(deep)),
+        format!("x = {}1", "not ".repeat(deep)),
+        format!("x = {}1", "lambda: ".repeat(deep)),
+        format!("x = {}1", "1 if 1 else ".repeat(deep)),
+        format!("if 1:\n  pass\n{}", "elif 1:\n  pass\n".repeat(deep)),
+        nested_if,
+    ] {
+        assert_parse_error_contains(&program, "nested too deeply");
+    }
+}
+
+/// Depth is counted per level and put back as the parser leaves one, so a program with many
+/// parts beside each other is not a deeply nested one.
+#[test]
+fn test_wide_program_is_not_deeply_nested() {
+    let wide = 5_000;
+    parse_ast(&format!("x = [{}]", "1,".repeat(wide)));
+    parse_ast(&format!("x = f({})", "1,".repeat(wide)));
+    parse_ast(&format!("x = {{{}}}", "1:1,".repeat(wide)));
+    parse_ast(&"x = 1\n".repeat(wide));
+    parse_ast(&format!("x = {}1", "1 + ".repeat(100)));
+}
+
 pub fn parse(program: &str) -> String {
     parse_ast(program).statement.to_string()
 }
