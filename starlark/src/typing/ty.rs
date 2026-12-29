@@ -340,6 +340,43 @@ impl Ty {
         &self.alternatives
     }
 
+    /// Whether the type holds more than `limit` nodes. A part that several places hold is
+    /// counted once for each of them, which is what a bound on it is about: the memory a union
+    /// of the type takes, and the work of building and comparing one.
+    ///
+    /// Counting stops at the limit, so a type far over it costs no more to reject than one just
+    /// over it. A nominal, callable, function, predicate or recursive type is a leaf here: a
+    /// recursive type names itself, so walking into one would not stop.
+    pub(crate) fn exceeds_size(&self, limit: usize) -> bool {
+        fn basic(ty: &TyBasic, budget: &mut usize) -> bool {
+            if *budget == 0 {
+                return true;
+            }
+            *budget -= 1;
+            match ty {
+                TyBasic::Iter(x) | TyBasic::List(x) | TyBasic::Set(x) => union(x, budget),
+                TyBasic::Dict(k, v) => union(k, budget) || union(v, budget),
+                TyBasic::Tuple(TyTuple::Elems(xs)) => xs.iter().any(|x| union(x, budget)),
+                TyBasic::Tuple(TyTuple::Of(x)) => union(x, budget),
+                TyBasic::Structural(x) => x.fields.iter().any(|(_, x)| union(x, budget)),
+                TyBasic::Any
+                | TyBasic::Type
+                | TyBasic::Nominal(_)
+                | TyBasic::Callable(_)
+                | TyBasic::Function(_)
+                | TyBasic::Predicate(_)
+                | TyBasic::Recursive(_) => false,
+            }
+        }
+
+        fn union(ty: &Ty, budget: &mut usize) -> bool {
+            ty.iter_union().iter().any(|x| basic(x, budget))
+        }
+
+        let mut budget = limit;
+        union(self, &mut budget)
+    }
+
     /// Apply typechecking operation for each alternative.
     ///
     /// If at least one was successful, return the union of all successful results.

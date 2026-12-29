@@ -81,6 +81,15 @@ pub(crate) fn solve_bindings(
         module_var_types,
     };
     const ITERATIONS: usize = 100;
+    /// The most nodes the typechecker keeps in the type it infers for one binding.
+    ///
+    /// The loop below unions the type of each assignment to a binding into the binding's type
+    /// until that stops changing. An assignment that wraps the binding in a container,
+    /// `x = [x]`, makes that type one level deeper every round, and two of them, `x = [x]` and
+    /// `x = {"k": x}`, make it twice as large, so the type of a binding in a nine line function
+    /// reaches 2^ITERATIONS nodes. A binding whose type grows to this size takes `typing.Any`
+    /// instead, which is what the typechecker already uses for a type it cannot tell.
+    const MAX_BINDING_TY_SIZE: usize = 1000;
     for _iteration in 0..ITERATIONS {
         changed = false;
         ctx.errors.borrow_mut().clear();
@@ -91,7 +100,15 @@ pub(crate) fn solve_bindings(
                 let new = Ty::union2(t.clone(), ty);
                 if &new != t {
                     changed = true;
-                    *t = new;
+                    if new.exceeds_size(MAX_BINDING_TY_SIZE) {
+                        *t = Ty::any();
+                        ctx.approximoations.borrow_mut().push(Approximation::new(
+                            "Inferred type too large",
+                            MAX_BINDING_TY_SIZE,
+                        ));
+                    } else {
+                        *t = new;
+                    }
                 }
             }
         }

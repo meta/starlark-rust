@@ -127,3 +127,62 @@ fn test_int_float_membership_and_lookup_are_accepted() {
     let err = lint("def f(d: dict[int, str], k: str) -> str:\n    return d[k]\n").unwrap();
     assert!(err.contains("does not have [] operator"), "{err}");
 }
+
+/// Each round of the fixed point in `solve_bindings` unions the type of every assignment to a
+/// binding into the binding's type, so an assignment that wraps the binding in a container
+/// makes that type deeper, and two of them make it twice as large each round. A binding whose
+/// type grows that far takes `typing.Any` instead of the typechecker allocating without bound.
+#[test]
+fn test_binding_rewrapped_in_a_loop_is_bounded() {
+    let code = r#"
+def t():
+    x = 1
+    for i in range(10):
+        if i % 2 == 0:
+            x = [x]
+        else:
+            x = {"k": x}
+    return x
+"#;
+    let (errors, typemap, _, approximations) = parse(code).typecheck(&globals(), &HashMap::new());
+    assert_eq!(None, errors.first().map(|e| format!("{e:#}")));
+    assert!(
+        approximations
+            .iter()
+            .any(|a| a.category == "Inferred type too large"),
+        "{approximations:?}"
+    );
+    assert_eq!(
+        vec!["typing.Any"],
+        typemap
+            .find_bindings_by_name("x")
+            .into_iter()
+            .map(|ty| ty.to_string())
+            .collect::<Vec<_>>()
+    );
+    // The compiler typechecker solves the same bindings.
+    eval(code, true).expect("compiler typechecker rejected");
+}
+
+/// One wrapping assignment grows the type by a level a round rather than doubling it, which
+/// stays inside the bound, so the type is still inferred as the nested lists it is.
+#[test]
+fn test_binding_wrapped_in_a_loop_keeps_its_type() {
+    let code = r#"
+def t():
+    x = 1
+    for _ in range(10):
+        x = [x]
+    return x
+"#;
+    let (errors, typemap, _, approximations) = parse(code).typecheck(&globals(), &HashMap::new());
+    assert_eq!(None, errors.first().map(|e| format!("{e:#}")));
+    assert!(
+        !approximations
+            .iter()
+            .any(|a| a.category == "Inferred type too large"),
+        "{approximations:?}"
+    );
+    let ty = typemap.find_bindings_by_name("x")[0].to_string();
+    assert!(ty.matches("list[").count() > 10, "{ty}");
+}
