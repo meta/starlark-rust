@@ -71,6 +71,42 @@ impl<'v> StarlarkValue<'v> for StackFrame {
             None => Ok(NoneOr::None),
         }
     }
+
+    /// Returns the line (1-based) of the call site, or [`None`] for native Rust functions.
+    #[starlark(attribute)]
+    fn start_line(this: &StackFrame) -> starlark::Result<NoneOr<usize>> {
+        Ok(match &this.location {
+            Some(location) => NoneOr::Other(location.resolve_span().begin.line + 1),
+            None => NoneOr::None,
+        })
+    }
+
+    /// Returns the column (1-based) of the call site, or [`None`] for native Rust functions.
+    #[starlark(attribute)]
+    fn start_column(this: &StackFrame) -> starlark::Result<NoneOr<usize>> {
+        Ok(match &this.location {
+            Some(location) => NoneOr::Other(location.resolve_span().begin.column + 1),
+            None => NoneOr::None,
+        })
+    }
+
+    /// Returns the end line (1-based) of the call site, or [`None`] for native Rust functions.
+    #[starlark(attribute)]
+    fn end_line(this: &StackFrame) -> starlark::Result<NoneOr<usize>> {
+        Ok(match &this.location {
+            Some(location) => NoneOr::Other(location.resolve_span().end.line + 1),
+            None => NoneOr::None,
+        })
+    }
+
+    /// Returns the end column (1-based) of the call site, or [`None`] for native Rust functions.
+    #[starlark(attribute)]
+    fn end_column(this: &StackFrame) -> starlark::Result<NoneOr<usize>> {
+        Ok(match &this.location {
+            Some(location) => NoneOr::Other(location.resolve_span().end.column + 1),
+            None => NoneOr::None,
+        })
+    }
 }
 
 impl Display for StackFrame {
@@ -209,8 +245,16 @@ def bar():
             "assert.bzl" == call_stack_frame(0).module_path,
             "bar" == call_stack_frame(1).func_name,
             "assert.bzl" == call_stack_frame(1).module_path,
+            3 == call_stack_frame(1).start_line,
+            12 == call_stack_frame(1).start_column,
+            3 == call_stack_frame(1).end_line,
+            17 == call_stack_frame(1).end_column,
             "foo" == call_stack_frame(2).func_name,
             "assert.bzl" == call_stack_frame(2).module_path,
+            25 == call_stack_frame(2).start_line,
+            1 == call_stack_frame(2).start_column,
+            25 == call_stack_frame(2).end_line,
+            6 == call_stack_frame(2).end_column,
             None == call_stack_frame(3),
             None == call_stack_frame(4),
         ])
