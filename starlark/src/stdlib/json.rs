@@ -18,6 +18,7 @@
 // https://github.com/rust-lang/rust-clippy/issues/11142
 #![allow(clippy::needless_borrow)]
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
@@ -178,58 +179,297 @@ impl<'fv> AllocFrozenValue<'fv> for serde_json::Value {
 /// `RawValue`s does not count nesting, so `decode_raw` counts it itself.
 const DECODE_RECURSION_LIMIT: usize = 128;
 
-/// Decode a JSON value keeping every integer exact.
+/// Single-pass JSON decoder that allocates Starlark values directly on `Heap<'v>`.
 ///
-/// `serde_json::Number` has no integer form wider than 64 bits, so decoding through
-/// `serde_json::Value` turns a longer integer into the nearest float. Instead `serde_json`
-/// validates the value and splits off its elements as `RawValue`s, and each number is parsed
-/// from its own text here.
-fn decode_raw<'v>(
-    raw: &RawValue,
+/// `serde_json::Number` has no integer form wider than 64 bits, so numbers are parsed here from
+/// their own text to keep every integer exact. `serde_json` still unescapes strings, parses
+/// floats and reports syntax errors.
+struct JsonDecoder<'a, 'v> {
+    input: &'a str,
+    bytes: &'a [u8],
+    pos: usize,
     heap: Heap<'v>,
-    remaining_depth: usize,
-) -> anyhow::Result<Value<'v>> {
-    let text = raw.get();
-    let nested = || {
-        if remaining_depth > 1 {
-            Ok(remaining_depth - 1)
-        } else {
-            Err(anyhow::anyhow!("recursion limit exceeded"))
+}
+
+enum DecodeError {
+    Syntax,
+    Other(anyhow::Error),
+}
+
+impl From<anyhow::Error> for DecodeError {
+    fn from(e: anyhow::Error) -> Self {
+        DecodeError::Other(e)
+    }
+}
+
+impl<'a, 'v> JsonDecoder<'a, 'v> {
+    fn new(input: &'a str, heap: Heap<'v>) -> Self {
+        Self {
+            input,
+            bytes: input.as_bytes(),
+            pos: 0,
+            heap,
         }
-    };
-    match text.as_bytes().first() {
-        Some(b'[') => {
-            let remaining_depth = nested()?;
-            let items = serde_json::from_str::<Vec<&RawValue>>(text)?
-                .into_iter()
-                .map(|item| decode_raw(item, heap, remaining_depth))
-                .collect::<anyhow::Result<Vec<_>>>()?;
-            Ok(heap.alloc(AllocList(items)).to_value())
-        }
-        Some(b'{') => {
-            let remaining_depth = nested()?;
-            let members = serde_json::from_str::<BTreeMap<String, &RawValue>>(text)?
-                .into_iter()
-                .map(|(key, member)| Ok((key, decode_raw(member, heap, remaining_depth)?)))
-                .collect::<anyhow::Result<Vec<_>>>()?;
-            Ok(heap.alloc(AllocDict(members)).to_value())
-        }
-        Some(b'"') => Ok(heap.alloc(serde_json::from_str::<String>(text)?).to_value()),
-        // A number is an integer unless it has a fraction or an exponent.
-        Some(b'-' | b'0'..=b'9') => {
-            if text.bytes().any(|c| matches!(c, b'.' | b'e' | b'E')) {
-                Ok(heap.alloc(serde_json::from_str::<f64>(text)?).to_value())
-            } else if let Ok(i) = i32::from_str(text) {
-                Ok(heap.alloc(i).to_value())
-            } else {
-                // Not `BigInt::from_str`, which is quadratic in the number of digits.
-                let x = StarlarkInt::from_str_radix(text, 10).map_err(|e| e.into_anyhow())?;
-                Ok(heap.alloc(x).to_value())
+    }
+
+    #[inline]
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len() {
+            match self.bytes[self.pos] {
+                b' ' | b'\t' | b'\n' | b'\r' => self.pos += 1,
+                _ => break,
             }
         }
-        _ => Ok(heap
-            .alloc(serde_json::from_str::<serde_json::Value>(text)?)
-            .to_value()),
+    }
+
+    fn parse_str(&mut self) -> Result<Cow<'a, str>, DecodeError> {
+        debug_assert_eq!(self.bytes.get(self.pos), Some(&b'"'));
+        let quote_start = self.pos;
+        let mut p = self.pos + 1;
+        while p < self.bytes.len() {
+            let b = self.bytes[p];
+            if b == b'"' {
+                self.pos = p + 1;
+                return Ok(Cow::Borrowed(&self.input[quote_start + 1..p]));
+            }
+            if b == b'\\' {
+                // Escaped string: find the closing quote and let serde_json unescape it.
+                p += 2;
+                while p < self.bytes.len() {
+                    let b2 = self.bytes[p];
+                    if b2 == b'"' {
+                        self.pos = p + 1;
+                        let s = serde_json::from_str::<String>(&self.input[quote_start..=p])
+                            .map_err(|e| DecodeError::Other(e.into()))?;
+                        return Ok(Cow::Owned(s));
+                    }
+                    if b2 == b'\\' {
+                        p += 2;
+                    } else if b2 < 0x20 {
+                        return Err(DecodeError::Syntax);
+                    } else {
+                        p += 1;
+                    }
+                }
+                return Err(DecodeError::Syntax);
+            }
+            if b < 0x20 {
+                return Err(DecodeError::Syntax);
+            }
+            p += 1;
+        }
+        Err(DecodeError::Syntax)
+    }
+
+    fn parse_number(&mut self) -> Result<Value<'v>, DecodeError> {
+        let start = self.pos;
+        let mut p = start;
+        if p < self.bytes.len() && self.bytes[p] == b'-' {
+            p += 1;
+        }
+        if p >= self.bytes.len() {
+            return Err(DecodeError::Syntax);
+        }
+        match self.bytes[p] {
+            b'0' => {
+                p += 1;
+                if p < self.bytes.len() && self.bytes[p].is_ascii_digit() {
+                    return Err(DecodeError::Syntax);
+                }
+            }
+            b'1'..=b'9' => {
+                p += 1;
+                while p < self.bytes.len() && self.bytes[p].is_ascii_digit() {
+                    p += 1;
+                }
+            }
+            _ => return Err(DecodeError::Syntax),
+        }
+
+        let mut is_float = false;
+        if p < self.bytes.len() && self.bytes[p] == b'.' {
+            is_float = true;
+            p += 1;
+            let frac_start = p;
+            while p < self.bytes.len() && self.bytes[p].is_ascii_digit() {
+                p += 1;
+            }
+            if p == frac_start {
+                return Err(DecodeError::Syntax);
+            }
+        }
+        if p < self.bytes.len() && matches!(self.bytes[p], b'e' | b'E') {
+            is_float = true;
+            p += 1;
+            if p < self.bytes.len() && matches!(self.bytes[p], b'+' | b'-') {
+                p += 1;
+            }
+            let exp_start = p;
+            while p < self.bytes.len() && self.bytes[p].is_ascii_digit() {
+                p += 1;
+            }
+            if p == exp_start {
+                return Err(DecodeError::Syntax);
+            }
+        }
+
+        self.pos = p;
+        let text = &self.input[start..p];
+        if is_float {
+            let f = serde_json::from_str::<f64>(text).map_err(|e| DecodeError::Other(e.into()))?;
+            Ok(self.heap.alloc(f).to_value())
+        } else if let Ok(i) = i32::from_str(text) {
+            Ok(self.heap.alloc(i).to_value())
+        } else {
+            // Not `BigInt::from_str`, which is quadratic in the number of digits.
+            let x = StarlarkInt::from_str_radix(text, 10)
+                .map_err(|e| DecodeError::Other(e.into_anyhow()))?;
+            Ok(self.heap.alloc(x).to_value())
+        }
+    }
+
+    fn parse_value(&mut self, remaining_depth: usize) -> Result<Value<'v>, DecodeError> {
+        self.skip_ws();
+        let Some(&b) = self.bytes.get(self.pos) else {
+            return Err(DecodeError::Syntax);
+        };
+        match b {
+            b'[' => {
+                if remaining_depth <= 1 {
+                    // Validate syntax first so malformed deeply-nested input reports the same error.
+                    serde_json::from_str::<&RawValue>(self.input)
+                        .map_err(|e| DecodeError::Other(e.into()))?;
+                    return Err(DecodeError::Other(anyhow::anyhow!(
+                        "recursion limit exceeded"
+                    )));
+                }
+                let next_depth = remaining_depth - 1;
+                self.pos += 1;
+                self.skip_ws();
+                if self.bytes.get(self.pos) == Some(&b']') {
+                    self.pos += 1;
+                    return Ok(self.heap.alloc(AllocList::EMPTY).to_value());
+                }
+                let mut items = Vec::new();
+                loop {
+                    items.push(self.parse_value(next_depth)?);
+                    self.skip_ws();
+                    match self.bytes.get(self.pos) {
+                        Some(&b',') => {
+                            self.pos += 1;
+                        }
+                        Some(&b']') => {
+                            self.pos += 1;
+                            break;
+                        }
+                        _ => return Err(DecodeError::Syntax),
+                    }
+                }
+                Ok(self.heap.alloc(AllocList(items)).to_value())
+            }
+            b'{' => {
+                if remaining_depth <= 1 {
+                    serde_json::from_str::<&RawValue>(self.input)
+                        .map_err(|e| DecodeError::Other(e.into()))?;
+                    return Err(DecodeError::Other(anyhow::anyhow!(
+                        "recursion limit exceeded"
+                    )));
+                }
+                let next_depth = remaining_depth - 1;
+                self.pos += 1;
+                self.skip_ws();
+                if self.bytes.get(self.pos) == Some(&b'}') {
+                    self.pos += 1;
+                    return Ok(self.heap.alloc(AllocDict::EMPTY).to_value());
+                }
+                let mut members: BTreeMap<Cow<'a, str>, Value<'v>> = BTreeMap::new();
+                loop {
+                    self.skip_ws();
+                    if self.bytes.get(self.pos) != Some(&b'"') {
+                        return Err(DecodeError::Syntax);
+                    }
+                    let key = self.parse_str()?;
+                    self.skip_ws();
+                    if self.bytes.get(self.pos) != Some(&b':') {
+                        return Err(DecodeError::Syntax);
+                    }
+                    self.pos += 1;
+                    let val = self.parse_value(next_depth)?;
+                    members.insert(key, val);
+                    self.skip_ws();
+                    match self.bytes.get(self.pos) {
+                        Some(&b',') => {
+                            self.pos += 1;
+                        }
+                        Some(&b'}') => {
+                            self.pos += 1;
+                            break;
+                        }
+                        _ => return Err(DecodeError::Syntax),
+                    }
+                }
+                let heap = self.heap;
+                Ok(heap
+                    .alloc(AllocDict(
+                        members.into_iter().map(|(k, v)| (heap.alloc_str(&k), v)),
+                    ))
+                    .to_value())
+            }
+            b'"' => {
+                let s = self.parse_str()?;
+                Ok(self.heap.alloc_str(&s).to_value())
+            }
+            b'-' | b'0'..=b'9' => self.parse_number(),
+            b't' => {
+                if self.bytes[self.pos..].starts_with(b"true") {
+                    self.pos += 4;
+                    Ok(Value::new_bool(true))
+                } else {
+                    Err(DecodeError::Syntax)
+                }
+            }
+            b'f' => {
+                if self.bytes[self.pos..].starts_with(b"false") {
+                    self.pos += 5;
+                    Ok(Value::new_bool(false))
+                } else {
+                    Err(DecodeError::Syntax)
+                }
+            }
+            b'n' => {
+                if self.bytes[self.pos..].starts_with(b"null") {
+                    self.pos += 4;
+                    Ok(Value::new_none())
+                } else {
+                    Err(DecodeError::Syntax)
+                }
+            }
+            _ => Err(DecodeError::Syntax),
+        }
+    }
+}
+
+fn decode_json<'v>(input: &str, heap: Heap<'v>) -> anyhow::Result<Value<'v>> {
+    let mut decoder = JsonDecoder::new(input, heap);
+    match decoder.parse_value(DECODE_RECURSION_LIMIT) {
+        Ok(val) => {
+            decoder.skip_ws();
+            if decoder.pos == decoder.bytes.len() {
+                Ok(val)
+            } else {
+                serde_json::from_str::<&RawValue>(input)?;
+                Err(anyhow::anyhow!("trailing characters"))
+            }
+        }
+        Err(DecodeError::Other(e)) => {
+            // A syntax error anywhere in the document wins, with its position in the document.
+            serde_json::from_str::<&RawValue>(input)?;
+            Err(e)
+        }
+        Err(DecodeError::Syntax) => {
+            serde_json::from_str::<&RawValue>(input)?;
+            Err(anyhow::anyhow!("invalid JSON"))
+        }
     }
 }
 
@@ -244,11 +484,7 @@ pub(crate) fn json(globals: &mut GlobalsBuilder) {
             #[starlark(require = pos)] x: &str,
             heap: Heap<'v>,
         ) -> anyhow::Result<Value<'v>> {
-            decode_raw(
-                serde_json::from_str::<&RawValue>(x)?,
-                heap,
-                DECODE_RECURSION_LIMIT,
-            )
+            decode_json(x, heap)
         }
     }
 
@@ -584,5 +820,42 @@ assert_eq(int(digits), json.decode("[" + digits + "]")[0])
             large_number,
             &format!("json.decode(json.encode({large_number}))"),
         );
+    }
+
+    #[test]
+    fn test_json_decode_single_pass_edge_cases() {
+        let a = Assert::new();
+        // Empty containers, booleans, null, whitespace.
+        a.eq("[]", "json.decode('[]')");
+        a.eq("{}", "json.decode('{}')");
+        a.eq(
+            "[True, False, None]",
+            "json.decode(' [ true , false , null ] ')",
+        );
+        // Key sorting and duplicate keys (last wins).
+        a.eq(
+            "'{\"a\": 2, \"b\": 3}'",
+            "str(json.decode('{\"b\": 1, \"a\": 2, \"b\": 3}'))",
+        );
+        // Escaped strings, escaped keys, unicode and surrogate pairs.
+        a.eq(
+            r#""a\\b\"c\nd\teA\U0001f600""#,
+            r#"json.decode('"a\\\\b\\"c\\nd\\te\\u0041\\uD83D\\uDE00"')"#,
+        );
+        a.eq(r#"{"k\"1": 1}"#, r#"json.decode('{"k\\"1": 1}')"#);
+        // Deep nesting just under the limit succeeds, at limit fails.
+        a.eq(
+            "'[' * 127 + '0' + ']' * 127",
+            "str(json.decode('[' * 127 + '0' + ']' * 127))",
+        );
+        a.fail(
+            "json.decode('[' * 128 + '0' + ']' * 128)",
+            "recursion limit",
+        );
+        // Syntax errors preserve serde_json diagnostics.
+        a.fail("json.decode('{\"a\": 1,}')", "key must be a string");
+        a.fail("json.decode('1 2')", "trailing characters");
+        a.fail("json.decode('\"a\\nb\"')", "control character");
+        a.fail("json.decode('[' * 200)", "EOF");
     }
 }
