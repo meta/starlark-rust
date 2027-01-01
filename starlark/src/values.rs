@@ -169,6 +169,7 @@ pub(crate) mod freeze_dynamic;
 mod freeze_error;
 mod index;
 pub(crate) mod iter;
+pub(crate) mod json;
 pub(crate) mod layout;
 mod param_default;
 pub mod predicate;

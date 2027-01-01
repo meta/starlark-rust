@@ -278,6 +278,31 @@ mod tests {
     }
 
     #[test]
+    fn test_json_encode_escapes_line_terminators() {
+        let a = Assert::new();
+
+        // U+2028 and U+2029 end a string literal in JavaScript, so a consumer that evaluates
+        // the text sees a truncated string unless they are escaped.
+        a.eq(
+            r#"'"a\\u2028b\\u2029c"'"#,
+            r#"json.encode("a\u2028b\u2029c")"#,
+        );
+
+        // Object keys take the same path.
+        a.eq(r#"'{"\\u2028":1}'"#, r#"json.encode({"\u2028": 1})"#);
+
+        // The escapes decode back to the same string.
+        a.eq(
+            r#""a\u2028b\u2029c""#,
+            r#"json.decode(json.encode("a\u2028b\u2029c"))"#,
+        );
+
+        // Nothing else changes.
+        a.eq(r#"'"<a & b>"'"#, r#"json.encode("<a & b>")"#);
+        a.eq(r#"'"\u00e9\u20ac"'"#, r#"json.encode("\u00e9\u20ac")"#);
+    }
+
+    #[test]
     fn test_json_encode_deeply_nested() {
         // Keep the stack bounded so this tests the guard, not the test runner's stack size.
         if !is_wasm() {

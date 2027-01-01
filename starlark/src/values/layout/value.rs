@@ -857,7 +857,7 @@ impl<'v> Value<'v> {
     ///
     /// Return an error if the value or any contained value does not support conversion to JSON.
     pub fn to_json(self) -> anyhow::Result<String> {
-        serde_json::to_string(&self).map_err(|e| anyhow::anyhow!(e))
+        crate::values::json::to_json_string(&self).map_err(|e| anyhow::anyhow!(e))
     }
 
     /// Convert the value to JSON value.
