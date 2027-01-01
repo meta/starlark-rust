@@ -1,0 +1,26 @@
+# @generated
+# To regenerate, run:
+# ```
+# STARLARK_RUST_REGENERATE_GOLDEN_TESTS=1 cargo test -p starlark --lib
+# ```
+
+Code:
+def test():
+    x = 1
+    for i in range(10):
+        if i % 2 == 0:
+            x = [x]
+        else:
+            x = {"k": x}
+    return x
+
+No errors.
+
+Approximations:
+Approximation: Type is too large = "10000"
+
+Types:
+x: typing.Any
+
+Compiler typechecker (eval):
+No errors.

@@ -340,6 +340,35 @@ impl Ty {
         &self.alternatives
     }
 
+    /// Whether this type is written with more than `limit` basic types.
+    pub(crate) fn is_larger_than(&self, limit: usize) -> bool {
+        let mut size = 0;
+        let mut stack = vec![self];
+        while let Some(ty) = stack.pop() {
+            for basic in ty.iter_union() {
+                size += 1;
+                if size > limit {
+                    return true;
+                }
+                match basic {
+                    TyBasic::List(x) | TyBasic::Set(x) | TyBasic::Iter(x) => stack.push(x),
+                    TyBasic::Dict(k, v) => stack.extend([&**k, &**v]),
+                    TyBasic::Tuple(TyTuple::Elems(xs)) => stack.extend(xs.iter()),
+                    TyBasic::Tuple(TyTuple::Of(x)) => stack.push(x),
+                    TyBasic::Structural(x) => stack.extend(x.fields.values()),
+                    TyBasic::Any
+                    | TyBasic::Nominal(_)
+                    | TyBasic::Callable(_)
+                    | TyBasic::Type
+                    | TyBasic::Function(_)
+                    | TyBasic::Predicate(_)
+                    | TyBasic::Recursive(_) => {}
+                }
+            }
+        }
+        false
+    }
+
     /// Apply typechecking operation for each alternative.
     ///
     /// If at least one was successful, return the union of all successful results.
