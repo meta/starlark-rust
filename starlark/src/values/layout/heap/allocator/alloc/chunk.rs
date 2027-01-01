@@ -39,17 +39,22 @@ struct ChunkData {
     len: AlignedSize,
     /// Chunk payload, which continues past the end of this struct.
     ///
-    /// `UnsafeCell` because the payload is written through a shared reference to the chunk:
-    /// without it, every pointer into the chunk would be derived from a shared reference to
-    /// freeze-able memory, and writing through such a pointer is undefined behaviour.
+    /// `UnsafeCell` so that the payload is not freeze-able: it is written while shared
+    /// references to the header are alive. The pointer to it comes from [`ChunkData::begin`],
+    /// which derives it from the chunk's own pointer rather than from one of those references.
     data: [UnsafeCell<MaybeUninit<usize>>; 0],
 }
 
-/// Identical to `ChunkData`, but does not have `UnsafeCell`, so it is statically allocated.
+/// Identical to `ChunkData`, but its payload field has no `UnsafeCell`, so it is `Sync` and can
+/// be statically allocated.
+///
+/// The reference count stays atomic: `Chunk` reads this static back through a `&ChunkData`,
+/// which grants interior mutability over that field, and memory behind a plain `u32` does not
+/// have it to give.
 #[repr(C)]
 struct ChunkDataEmpty {
     /// Zero.
-    ref_count: u32,
+    ref_count: AtomicU32,
     /// Zero.
     len_words: AlignedSize,
     data: [MaybeUninit<usize>; 0],
@@ -60,7 +65,7 @@ const _: () = assert!(mem::align_of::<ChunkDataEmpty>() == mem::align_of::<Chunk
 const _: () = assert!(mem::size_of::<ChunkData>().is_multiple_of(mem::size_of::<usize>()));
 
 static EMPTY_ALLOC: ChunkDataEmpty = ChunkDataEmpty {
-    ref_count: 0,
+    ref_count: AtomicU32::new(0),
     len_words: AlignedSize::ZERO,
     data: [],
 };
@@ -103,7 +108,7 @@ impl ChunkData {
         }
         let data: &mut [MaybeUninit<u8>] = unsafe {
             slice::from_raw_parts_mut(
-                ptr.as_ref().begin().cast::<MaybeUninit<u8>>().as_ptr(),
+                ChunkData::begin(ptr).cast::<MaybeUninit<u8>>().as_ptr(),
                 len.bytes() as usize,
             )
         };
@@ -117,9 +122,17 @@ impl ChunkData {
         ptr
     }
 
+    /// Pointer to the chunk payload.
+    ///
+    /// Takes the chunk's own pointer rather than `&self`: a reference to the header grants
+    /// nothing past the end of the header, so a payload pointer derived from one is outside
+    /// the range it covers, and writing through such a pointer is undefined behaviour.
     #[inline]
-    fn begin(&self) -> NonNull<usize> {
-        unsafe { NonNull::new_unchecked(UnsafeCell::raw_get(self.data.as_ptr()) as *mut usize) }
+    fn begin(this: NonNull<ChunkData>) -> NonNull<usize> {
+        unsafe {
+            let data = &raw const (*this.as_ptr()).data;
+            NonNull::new_unchecked(data.cast::<usize>().cast_mut())
+        }
     }
 }
 
@@ -223,7 +236,7 @@ impl Chunk {
 
     #[inline]
     pub(crate) fn begin(&self) -> NonNull<usize> {
-        self.data().begin()
+        ChunkData::begin(self.ptr)
     }
 
     #[inline]
